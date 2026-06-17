@@ -124,7 +124,11 @@ function onRadiusChanged(meters) {
 // ── POI Markers + Clustering ──────────────────────────────────────────────────
 
 function onNearbyUpdated() {
-  refreshPOIMarkers(State.getFilteredResults(), State.getSpecificPlacesInRange());
+  try {
+    refreshPOIMarkers(State.getFilteredResults(), State.getSpecificPlacesInRange());
+  } catch (e) {
+    console.warn('Map render error:', e);
+  }
 }
 
 function clearPOIMarkers() {
@@ -171,7 +175,21 @@ function refreshPOIMarkers(nearbyResults, specificPlaces) {
 
   if (features.length === 0) return;
 
-  clusterer = new Supercluster({ radius: 40, maxZoom: 16 });
+  const SC = window.Supercluster || (typeof Supercluster !== 'undefined' ? Supercluster : null);
+  if (!SC) {
+    // Supercluster not loaded — fall back to plain markers
+    features.forEach((f, i) => {
+      const [lon, lat] = f.geometry.coordinates;
+      const el = createEmojiMarker(f.properties.emoji, 'nearby');
+      el.addEventListener('click', (e) => { e.stopPropagation(); State.setSelectedPlace(rawPOIData[i]); });
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([lon, lat]).addTo(map);
+      marker._isCluster = true;
+      clusterMarkers.push(marker);
+    });
+    return;
+  }
+
+  clusterer = new SC({ radius: 40, maxZoom: 16 });
   clusterer.load(features);
 
   updateClusterVisibility();

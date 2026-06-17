@@ -1127,9 +1127,9 @@ function wireNavigation() {
 // ── State Listeners ───────────────────────────────────────────────────────────
 
 function wireStateListeners() {
-  // 'loaded' fires during boot before DOM exists — defer one tick
-  State.on('loaded', () => setTimeout(() => {
-    if (State.get().locationStale) {
+  // 'loaded' already fired during boot before this ran — check state directly
+  if (State.get().locationStale) {
+    setTimeout(() => {
       const banner = document.getElementById('statusBanner');
       const btn = document.getElementById('refreshBtn');
       if (banner) {
@@ -1141,8 +1141,8 @@ function wireStateListeners() {
       if (btn) {
         btn.innerHTML = '<span id="refreshIcon">⊙</span> Refresh Location <span class="stale-badge">stale</span>';
       }
-    }
-  }, 0));
+    }, 100);
+  }
   State.on('place:selected', (place) => {
     if (place) renderPlaceDetail(place);
     else document.getElementById('placeDetail')?.classList.add('hidden');
@@ -1218,32 +1218,45 @@ function wireStateListeners() {
     if (State.get().bottomSheetOpen) renderNearbyList();
   });
 
-  // search:error — reset button so it doesn't stay frozen at ⏳
-  State.on('search:error', () => {
-    const btn = document.getElementById('refreshBtn');
-    if (btn) {
-      btn.classList.remove('loading');
-      const isManual = !!State.get().currentLocation?.manual;
-      btn.innerHTML = isManual
-        ? '<span id="refreshIcon">⊙</span> Search Here'
-        : '<span id="refreshIcon">⊙</span> Refresh Location';
-    }
-  });
-
   State.on('categories:changed', () => {
     renderFilterChips();
   });
 
+  // search:error — reset button and notify (single consolidated listener)
   State.on('search:error', () => {
-    showToast('Search unavailable — Overpass server busy. Try again in a few seconds.');
+    const btn = document.getElementById('refreshBtn');
+    if (btn) {
+      btn.classList.remove('loading');
+      const isManual = !State.get().gpsEnabled;
+      btn.innerHTML = isManual
+        ? '<span id="refreshIcon">⊙</span> Search Here <span class="loc-badge loc-badge--manual">Manual</span>'
+        : '<span id="refreshIcon">⊙</span> Refresh Location';
+    }
+    showToast('Search failed — server may be busy. Try again in a few seconds.');
   });
 
   State.on('gps:toggled', (enabled) => {
-    const btn = document.getElementById('gpsToggleBtn');
-    if (!btn) return;
-    btn.classList.toggle('gps-on', enabled);
-    btn.classList.toggle('gps-off', !enabled);
-    btn.title = enabled ? 'GPS on — tap to disable' : 'GPS off — tap to enable';
+    // GPS button color
+    const gpsBtn = document.getElementById('gpsToggleBtn');
+    if (gpsBtn) {
+      gpsBtn.classList.toggle('gps-on', enabled);
+      gpsBtn.classList.toggle('gps-off', !enabled);
+      gpsBtn.title = enabled ? 'GPS on — tap to disable' : 'GPS off — tap to enable';
+    }
+    // Pin button green state follows manual mode
+    const pinBtn = document.getElementById('pinBtn');
+    if (pinBtn) {
+      pinBtn.classList.remove('map-btn--pin-picking');
+      pinBtn.classList.toggle('map-btn--pin-set', !enabled);
+      pinBtn.title = !enabled ? 'Manual pin active — tap to re-place' : 'Drop pin to set location manually';
+    }
+    // Refresh button label follows GPS mode
+    const refreshBtn = document.getElementById('refreshBtn');
+    if (refreshBtn && !refreshBtn.classList.contains('loading')) {
+      refreshBtn.innerHTML = !enabled
+        ? '<span id="refreshIcon">⊙</span> Search Here <span class="loc-badge loc-badge--manual">Manual</span>'
+        : '<span id="refreshIcon">⊙</span> Refresh Location';
+    }
   });
 
   State.on('location:updated', (coords) => {

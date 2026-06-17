@@ -20,7 +20,8 @@ const state = {
   isSearching: false,
   locationStatus: 'idle',      // 'idle' | 'requesting' | 'success' | 'denied' | 'error'
   locationError: null,
-  locationStale: false,        // true if location is from a previous session
+  locationStale: false,
+  gpsEnabled: true,            // false = use last known location, never call GPS API
 
   // UI
   activeTab: 'map',            // 'map' | 'setup'
@@ -48,8 +49,14 @@ function off(event, fn) {
 }
 
 function emit(event, data) {
-  (listeners[event] || []).forEach(fn => fn(data));
-  (listeners['*'] || []).forEach(fn => fn(event, data));
+  // Exception-safe: a listener error (e.g. map render) must never propagate
+  // into the caller — that turned UI bugs into false "search failed" errors.
+  (listeners[event] || []).forEach(fn => {
+    try { fn(data); } catch (e) { console.warn(`Listener error [${event}]:`, e); }
+  });
+  (listeners['*'] || []).forEach(fn => {
+    try { fn(event, data); } catch (e) { console.warn(`Listener error [*]:`, e); }
+  });
 }
 
 // ── State Mutations ───────────────────────────────────────────────────────────
@@ -64,6 +71,7 @@ function loadFromStorage() {
   const ui = Storage.getUIState();
   state.activeTab      = ui.lastTab || 'map';
   state.activeFilters  = ui.activeFilters || [];
+  state.gpsEnabled     = ui.gpsEnabled !== false; // default true
   // Restore last known location from previous session
   const lastLoc = Storage.getLastLocation();
   if (lastLoc) {
@@ -99,15 +107,16 @@ function setCurrentLocation(coords) {
   emit('location:updated', coords);
 }
 
-// Clear manual pin and revert to GPS mode
+// Toggle GPS on/off — does NOT trigger an immediate search
+function setGpsEnabled(enabled) {
+  state.gpsEnabled = enabled;
+  Storage.saveUIState({ ...Storage.getUIState(), gpsEnabled: enabled });
+  emit('gps:toggled', enabled);
+}
+
+// Kept for compatibility — now just an alias for setGpsEnabled(true)
 function clearManualLocation() {
-  if (state.currentLocation) {
-    state.currentLocation = { ...state.currentLocation, manual: false };
-    Storage.saveLastLocation(state.currentLocation);
-    emit('location:updated', state.currentLocation);
-  }
-  // Trigger a fresh GPS fix
-  refreshLocation();
+  setGpsEnabled(true);
 }
 
 function setNearbyResults(results) {
@@ -195,30 +204,32 @@ function updateSettings(patch) {
 
 let _refreshDebounce = null;
 
-// If a manual pin has been placed, Refresh re-uses it and skips GPS
 async function refreshLocation() {
   if (state.isSearching) return;
   if (_refreshDebounce) return;
   _refreshDebounce = setTimeout(() => { _refreshDebounce = null; }, 2000);
 
-  // Manual pin mode — skip GPS entirely
-  if (state.currentLocation?.manual) {
-    setLocationStatus('requesting');
-    setCurrentLocation({ ...state.currentLocation, timestamp: Date.now() });
-    runNearbySearch(state.currentLocation);
-    return state.currentLocation;
+  // GPS disabled — use existing location as-is
+  if (!state.gpsEnabled) {
+    if (state.currentLocation) {
+      setLocationStatus('requesting');
+      setCurrentLocation({ ...state.currentLocation, timestamp: Date.now() });
+      runNearbySearch(state.currentLocation);
+      return state.currentLocation;
+    }
+    setLocationStatus('error', 'GPS is off. Enable GPS or drop a pin to set your location.');
+    return;
   }
 
   setLocationStatus('requesting');
 
   if (!navigator.geolocation) {
-    // No GPS available — if we have any saved location use it, else error
     if (state.currentLocation) {
       setCurrentLocation({ ...state.currentLocation, timestamp: Date.now() });
       runNearbySearch(state.currentLocation);
       return state.currentLocation;
     }
-    setLocationStatus('error', 'Geolocation is not supported. Use the 📍 pin button to set your location manually.');
+    setLocationStatus('error', 'Geolocation not supported. Use the 📍 pin button.');
     return;
   }
 
@@ -237,7 +248,6 @@ async function refreshLocation() {
         resolve(coords);
       },
       (err) => {
-        // GPS failed — if we have a manual pin, use it silently
         if (state.currentLocation) {
           setCurrentLocation({ ...state.currentLocation, timestamp: Date.now() });
           runNearbySearch(state.currentLocation);
@@ -261,7 +271,7 @@ async function refreshLocation() {
 // Re-run search on current location without requesting GPS
 async function searchHere() {
   if (!state.currentLocation) return;
-  runNearbySearch(state.currentLocation);
+  return runNearbySearch(state.currentLocation);
 }
 
 
@@ -271,13 +281,25 @@ async function searchHere() {
 async function translateResultNames(results) {
   const cjk = results.filter(r => Translation.containsCJK(r.name) && !r.translatedName);
   if (cjk.length === 0) return;
+  let translatedSinceEmit = 0;
   for (const result of cjk) {
+    // Abort if a new search replaced these results
+    if (state.nearbyResults !== results) return;
     const res = await Translation.translatePlaceName(result.name);
     if (res?.translatedText) {
       result.translatedName = res.translatedText;
-      emit('nearby:updated', state.nearbyResults);
+      translatedSinceEmit++;
+      // Batch UI updates — re-emit every 5 names instead of every name
+      if (translatedSinceEmit >= 5) {
+        translatedSinceEmit = 0;
+        if (state.nearbyResults === results) emit('nearby:updated', state.nearbyResults);
+      }
     }
     await new Promise(r => setTimeout(r, 120));
+  }
+  // Final emit for any remaining
+  if (translatedSinceEmit > 0 && state.nearbyResults === results) {
+    emit('nearby:updated', state.nearbyResults);
   }
 }
 
@@ -346,6 +368,7 @@ export const State = {
 
   setCurrentLocation,   // exported so map.js pin placement can set location + trigger search
   clearManualLocation,
+  setGpsEnabled,
   refreshLocation,
   searchHere,
   runNearbySearch,
